@@ -1,0 +1,56 @@
+# Pyroscope single binary (-target=all), MinIO backend.
+# Production equivalent: hub/pyroscope/values-minio.yml (microservices mode).
+# Ingests OTLP profiles over gRPC on the HTTP port (4040), same as production.
+server:
+  http_listen_port: 4040
+  log_level: info
+
+storage:
+  backend: s3
+  s3:
+    endpoint: minio:9000
+    bucket_name: pyroscope
+    region: us-east-1
+    access_key_id: ${MINIO_ROOT_USER}
+    secret_access_key: ${MINIO_ROOT_PASSWORD}
+    insecure: true
+    force_path_style: true
+
+pyroscopedb:
+  data_path: /data/pyroscope
+
+compactor:
+  data_dir: /data/compactor
+  sharding_ring:
+    kvstore: { store: inmemory }
+
+ingester:
+  lifecycler:
+    ring:
+      kvstore: { store: inmemory }
+      replication_factor: 1
+
+distributor:
+  ring:
+    kvstore: { store: inmemory }
+
+store_gateway:
+  sharding_ring:
+    kvstore: { store: inmemory }
+    replication_factor: 1
+
+limits:
+  ingestion_rate_mb: 16
+  ingestion_burst_size_mb: 32
+  # Same rule as local/docker-profiling: eBPF profiles carry the process name,
+  # map it to service_name so they group by service in Grafana.
+  ingestion_relabeling_rules:
+    - action: labelmap
+      regex: ^process.executable.name$
+      replacement: service_name
+
+self_profiling:
+  disable_push: true
+
+analytics:
+  reporting_enabled: false

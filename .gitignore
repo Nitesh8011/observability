@@ -6,6 +6,6 @@
 secrets/
 .env
 alloy
-tools/s3-helm/jaeger.yml
-tools/s3-helm/jaeger-otel.yml
+hub/tempo/jaeger.yml
+hub/tempo/jaeger-otel.yml
 .claude

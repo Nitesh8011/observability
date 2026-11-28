@@ -1,0 +1,25 @@
+# Smoke test: push sample traces, logs and metrics through the collector.
+#   kubectl apply -f local/k8s/test/telemetrygen.yaml
+# Then look for service.name="telemetrygen" in Grafana (Tempo, Loki, Mimir).
+# Jobs are immutable, so `make test` deletes it before re-applying.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: telemetrygen
+  namespace: observability
+spec:
+  backoffLimit: 2
+  ttlSecondsAfterFinished: 600
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: traces
+          image: ghcr.io/open-telemetry/opentelemetry-collector-contrib/telemetrygen:v0.149.0
+          args: [traces, --otlp-endpoint=otel-collector:4317, --otlp-insecure, --duration=60s, --rate=5, --service=telemetrygen]
+        - name: logs
+          image: ghcr.io/open-telemetry/opentelemetry-collector-contrib/telemetrygen:v0.149.0
+          args: [logs, --otlp-endpoint=otel-collector:4317, --otlp-insecure, --duration=60s, --rate=5, --service=telemetrygen, --body=hello from telemetrygen]
+        - name: metrics
+          image: ghcr.io/open-telemetry/opentelemetry-collector-contrib/telemetrygen:v0.149.0
+          args: [metrics, --otlp-endpoint=otel-collector:4317, --otlp-insecure, --duration=60s, --rate=1, --service=telemetrygen]

@@ -53,42 +53,48 @@ A production-grade observability platform for Kubernetes running on AWS EKS and 
 
 ```text
 .
-├── spoke/                  # Spoke-cluster manifests (agent side)
-│   ├── agent.yml           # OTel Collector DaemonSet (OTel Operator CRD)
-│   ├── token.yml           # Bearer-token secret for spoke→hub auth
-│   └── instrumentation.yml # Auto-instrumentation for Java workloads
+├── hub/                          # Hub cluster: gateway + storage backends + UI
+│   ├── otel-gateway/
+│   │   ├── collector.yml         # OTel Collector Deployment (gateway mode)
+│   │   ├── token.yml             # Bearer-token secret validated by the gateway
+│   │   └── ingress.yml           # NGINX Ingress for the gateway
+│   ├── loki/values-s3.yml        # Loki (SimpleScalable, AWS S3)
+│   ├── mimir/
+│   │   ├── values-minio.yml      # Mimir distributed, MinIO (on-prem)
+│   │   └── values-s3.yml         # Mimir distributed, AWS S3
+│   ├── tempo/
+│   │   ├── values-minio.yml      # Tempo distributed, MinIO (on-prem)
+│   │   └── values-s3.yml         # Tempo distributed, AWS S3
+│   ├── pyroscope/values-minio.yml  # Pyroscope microservices, MinIO
+│   ├── grafana/grafana.yml       # Grafana Operator CR (Azure AD SSO)
+│   ├── prometheus/
+│   │   ├── prometheus.yml        # Prometheus CR (remote-write to Mimir)
+│   │   └── servicemonitors/      # picked up by Prometheus (label release: prometheus)
+│   │       ├── kubelet.yml
+│   │       └── kube-state-metrics.yml
+│   └── s3-lifecycle/             # AWS S3 retention rules
+│       ├── loki.json  mimir.json  tempo.json
+│       └── apply-commands.txt
 │
-├── hub/                    # Hub-cluster manifests (aggregation side)
-│   ├── gateway.yml         # OTel Collector Deployment (gateway mode)
-│   ├── token.yml           # Bearer-token secret validated by the gateway
-│   ├── ingress.yml         # NGINX Ingress (Kubernetes) for the gateway
-│   └── route.yml           # OpenShift Route alternative for the gateway
+├── spoke/                        # Spoke clusters: agent side
+│   ├── otel-agent/
+│   │   ├── collector.yml         # OTel Collector DaemonSet + Target Allocator + RBAC
+│   │   ├── token.yml             # Bearer-token secret for spoke→hub auth
+│   │   └── instrumentation.yml   # Java auto-instrumentation
+│   └── servicemonitors/          # picked up by the Target Allocator (label prometheus: grafana)
+│       └── kubelet-cadvisor.yml
 │
-├── tools/                  # Hub-cluster Helm values for storage backends
-│   ├── loki-logs.yml       # Grafana Loki (SimpleScalable, S3 backend)
-│   ├── mimir-fs.yml        # Grafana Mimir (MinIO backend — on-prem)
-│   ├── tempo-fs.yml        # Grafana Tempo Distributed (MinIO backend)
-│   ├── pyroscope-fs.yml    # Grafana Pyroscope Distributed (MinIO backend)
-│   ├── grafana.yml         # Grafana Operator CR (Azure AD SSO)
-│   ├── prometheus.yaml     # Prometheus CR (remote-write to Mimir)
-│   ├── s3-helm/            # Helm values for AWS S3-backed deployments
-│   │   ├── mimir-metrics.yml   # Mimir with real AWS S3
-│   │   └── traces-tempo.yml    # Tempo with real AWS S3
-│   └── s3-lifecycle-policy/    # AWS S3 lifecycle rules for retention
-│       ├── loki.json
-│       ├── mimir.json
-│       ├── tempo.json
-│       └── cmds.txt
+├── exporters/                    # Cloud database metrics exporters
+│   ├── aws-cloudwatch/           # YACE for RDS (IRSA)
+│   │   ├── yace-values.yml
+│   │   └── iam-policy.json
+│   └── azure-monitor/            # Azure PostgreSQL Flexible Server
+│       ├── values.yml
+│       └── servicemonitor.yml
 │
-├── db-exporter/            # Database metrics exporters
-│   ├── yace-values.yml     # YACE — AWS CloudWatch/RDS exporter (IRSA auth)
-│   ├── azure-metrics-exporter.yml  # Azure PostgreSQL Flexible Server exporter
-│   └── azure-metrics-sm.yml        # ServiceMonitor for Azure exporter
-│
-└── servicemonitor/         # Prometheus ServiceMonitor CRDs
-    ├── cadvisor.yml        # cAdvisor / kubelet metrics
-    ├── ksm.yml             # kube-state-metrics
-    └── kube-state-metrics-ksm.yml
+└── local/                        # Run it on a laptop
+    ├── k8s/                      # Whole stack on minikube, 1 pod per tool, shared MinIO
+    └── docker-profiling/         # eBPF profiler → collector → Pyroscope (Docker Compose)
 ```
 
 ---
@@ -109,57 +115,15 @@ A production-grade observability platform for Kubernetes running on AWS EKS and 
 
 ## Local Cluster with Minikube
 
-Use this to try the stack on a laptop. The hub and spoke both run in one cluster.
+`local/k8s/` runs the whole stack on one minikube cluster: one collector, Loki, Mimir, Tempo,
+Pyroscope and Grafana as single pods, with one shared MinIO for storage (7 pods, 4 CPU / 8 GB).
 
 ```bash
-# Create the cluster (adjust --cpus / --memory to what your machine can spare)
-minikube start \
-  --profile observability \
-  --driver=docker \
-  --kubernetes-version=v1.30.0 \
-  --cpus=8 \
-  --memory=16384 \
-  --disk-size=60g
-
-# Addons: NGINX ingress + metrics-server
-minikube addons enable ingress -p observability
-minikube addons enable metrics-server -p observability
-
-# Helm repos
-helm repo add grafana https://grafana.github.io/helm-charts
-helm repo add jetstack https://charts.jetstack.io
-helm repo add open-telemetry https://open-telemetry.github.io/opentelemetry-helm-charts
-helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
-helm repo update
-
-# cert-manager (required by the OTel Operator and for mTLS certs)
-helm upgrade --install cert-manager jetstack/cert-manager \
-  -n cert-manager --create-namespace --set crds.enabled=true
-
-# OTel Operator and Prometheus Operator CRDs
-helm upgrade --install opentelemetry-operator open-telemetry/opentelemetry-operator \
-  -n opentelemetry --create-namespace \
-  --set manager.collectorImage.repository=ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-contrib
-helm upgrade --install prometheus-operator-crds prometheus-community/prometheus-operator-crds
+cd local/k8s
+make cluster && make up && make test && make ui
 ```
 
-Useful commands:
-
-```bash
-minikube status -p observability
-minikube dashboard -p observability
-minikube tunnel -p observability          # expose LoadBalancer / ingress on localhost
-minikube stop -p observability            # pause, keeps data
-minikube delete -p observability          # remove the cluster entirely
-
-# Resize an existing cluster (requires delete + recreate)
-minikube delete -p observability && minikube start -p observability --cpus=12 --memory=24576
-```
-
-> **Sizing note:** the values in `tools/` and `hub/gateway.yml` are production-sized (3 replicas,
-> pod anti-affinity, 12Gi gateway limit, 600Gi MinIO PVCs). On Minikube, lower replica counts,
-> replication factors, resource requests and PVC sizes, otherwise pods will stay `Pending`.
-> On Docker Desktop, raise the VM limits (Settings → Resources) above the `--cpus` / `--memory` you request.
+See [local/k8s/README.md](local/k8s/README.md) for details and how it differs from production.
 
 ---
 
@@ -171,52 +135,51 @@ minikube delete -p observability && minikube start -p observability --cpus=12 --
 # Loki (logs)
 helm upgrade --install loki grafana/loki \
   -n loki --create-namespace \
-  -f tools/loki-logs.yml
+  -f hub/loki/values-s3.yml
 
 # Mimir (metrics) — MinIO backend
 helm upgrade --install mimir grafana/mimir-distributed \
   -n mimir-ms --create-namespace \
-  -f tools/mimir-fs.yml
+  -f hub/mimir/values-minio.yml
 
 # Tempo (traces) — MinIO backend
 helm upgrade --install tempo grafana/tempo-distributed \
   -n tempo-ms --create-namespace \
-  -f tools/tempo-fs.yml
+  -f hub/tempo/values-minio.yml
 
 # Pyroscope (profiles) — MinIO backend
 helm upgrade --install pyroscope grafana/pyroscope \
   -n pyroscope-ms --create-namespace \
-  -f tools/pyroscope-fs.yml
+  -f hub/pyroscope/values-minio.yml
 
 # Grafana (UI)
-kubectl apply -f tools/grafana.yml
+kubectl apply -f hub/grafana/grafana.yml
 ```
 
 ### 2. Hub — Deploy the OTel Gateway
 
 ```bash
 # Create the auth token secret first
-kubectl apply -f hub/token.yml
+kubectl apply -f hub/otel-gateway/token.yml
 
 # Deploy the gateway
-kubectl apply -f hub/gateway.yml
+kubectl apply -f hub/otel-gateway/collector.yml
 
-# Expose the gateway (choose one)
-kubectl apply -f hub/ingress.yml    # Kubernetes / NGINX
-kubectl apply -f hub/route.yml      # OpenShift
+# Expose the gateway
+kubectl apply -f hub/otel-gateway/ingress.yml
 ```
 
 ### 3. Spoke — Deploy the OTel Agent
 
 ```bash
 # Create the same auth token on the spoke
-kubectl apply -f spoke/token.yml
+kubectl apply -f spoke/otel-agent/token.yml
 
 # Deploy the agent DaemonSet
-kubectl apply -f spoke/agent.yml
+kubectl apply -f spoke/otel-agent/collector.yml
 
 # (Optional) Auto-instrumentation for Java apps
-kubectl apply -f spoke/instrumentation.yml
+kubectl apply -f spoke/otel-agent/instrumentation.yml
 ```
 
 ---
@@ -249,7 +212,7 @@ The spoke agents authenticate to the hub gateway using mutual TLS + bearer token
 1. **Issue a CA** with cert-manager (`ClusterIssuer` or `Issuer`).
 2. **Hub**: create `otel-gateway-tls` (server cert) and `otel-gateway-ca` (CA) secrets in `opentelemetry` namespace.
 3. **Spoke**: create `otel-agent-tls` (client cert) and `otel-agent-ca` (CA) secrets in `opentelemetry` namespace.
-4. **Token**: generate a random bearer token, set it in `hub/token.yml` and `spoke/token.yml` as `OTEL_AUTH_TOKEN`.
+4. **Token**: generate a random bearer token, set it in `hub/otel-gateway/token.yml` and `spoke/otel-agent/token.yml` as `OTEL_AUTH_TOKEN`.
 
 ### AWS IAM (IRSA / Pod Identity)
 
@@ -259,7 +222,7 @@ For EKS spokes with CloudWatch or S3 access:
 # Create IAM policy from the provided template
 aws iam create-policy \
   --policy-name otel-agent-cloudwatch-policy \
-  --policy-document file://db-exporter/cw-policy.json \
+  --policy-document file://exporters/aws-cloudwatch/iam-policy.json \
   --profile your-aws-profile
 
 # Attach to service account via eksctl
@@ -281,7 +244,7 @@ Apply retention policies to your S3 buckets:
 ```bash
 aws s3api put-bucket-lifecycle-configuration \
   --bucket otel-logs-your-account-id-region \
-  --lifecycle-configuration file://tools/s3-lifecycle-policy/loki.json \
+  --lifecycle-configuration file://hub/s3-lifecycle/loki.json \
   --profile your-aws-profile
 ```
 
@@ -318,12 +281,12 @@ aws s3api put-bucket-lifecycle-configuration \
 
 ### High memory usage on agent
 
-- Tune `memory_limiter` in `spoke/agent.yml` — `limit_mib` should be ~75–80% of the pod memory limit
+- Tune `memory_limiter` in `spoke/otel-agent/collector.yml` — `limit_mib` should be ~75–80% of the pod memory limit
 - Reduce `queue_size` on exporters if the queue is filling up
 
 ### Loki / Mimir returning 429 (rate limit)
 
-- Increase `ingestion_rate_mb` / `ingestion_burst_size_mb` in `tools/loki-logs.yml`
+- Increase `ingestion_rate_mb` / `ingestion_burst_size_mb` in `hub/loki/values-s3.yml`
 - For Mimir, adjust `ingestion_rate` / `ingestion_burst_size`
 
 ---

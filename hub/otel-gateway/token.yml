@@ -1,0 +1,9 @@
+# Bearer token the gateway validates. Must match spoke/otel-agent/token.yml.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: otel-gateway-token
+  namespace: opentelemetry
+type: Opaque
+stringData:
+  OTEL_AUTH_TOKEN: "your-agent-to-gateway-bearer-token"
