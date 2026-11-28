@@ -1,0 +1,304 @@
+# One collector for the single local cluster: the spoke agent and hub gateway
+# merged into one pipeline. No mTLS / bearer token; everything is in-cluster.
+#
+#   receivers + processors  <- spoke/otel-agent/collector.yml
+#   exporters               <- hub/otel-gateway/collector.yml
+#
+# Apps send OTLP to otel-collector.observability.svc.cluster.local:4317 (gRPC)
+# or :4318 (HTTP).
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+    path: /
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+  # Pod logs. Production tails only load-testing* namespaces; locally we tail
+  # every pod except this collector (its own logs would loop back).
+  file_log:
+    include:
+      - /var/log/pods/*/*/*.log
+    exclude:
+      - /var/log/pods/observability_otel-collector-*/*/*.log
+    include_file_name: false
+    include_file_path: true
+    start_at: end
+    operators:
+      - id: container-parser
+        type: container
+
+  hostmetrics:
+    root_path: /hostfs
+    collection_interval: 30s
+    scrapers:
+      cpu: {}
+      disk: {}
+      filesystem: {}
+      load: {}
+      memory: {}
+      network: {}
+      processes: {}
+
+  k8s_cluster:
+    collection_interval: 30s
+    node_conditions_to_report: [Ready, MemoryPressure, DiskPressure]
+
+  # Stands in for the Target Allocator + ServiceMonitors used in production.
+  prometheus:
+    config:
+      scrape_configs:
+        - job_name: otel-collector
+          scrape_interval: 30s
+          static_configs:
+            - targets: [localhost:8888]
+
+        # Same endpoint as spoke/servicemonitors/kubelet-cadvisor.yml
+        - job_name: kubelet-cadvisor
+          scrape_interval: 30s
+          scheme: https
+          metrics_path: /metrics/cadvisor
+          authorization:
+            credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+          tls_config:
+            insecure_skip_verify: true
+          static_configs:
+            - targets: ["${env:K8S_NODE_IP}:10250"]
+          metric_relabel_configs:
+            - action: drop
+              source_labels: [__name__]
+              regex: container_(spec_.*|tasks_state|threads_max|file_descriptors|memory_mapped_file|memory_swap)
+
+        # Any pod on this node annotated prometheus.io/scrape: "true"
+        # (optional prometheus.io/port, prometheus.io/path).
+        - job_name: kubernetes-pods
+          scrape_interval: 30s
+          kubernetes_sd_configs:
+            - role: pod
+              selectors:
+                - role: pod
+                  field: spec.nodeName=${env:K8S_NODE_NAME}
+          relabel_configs:
+            - action: keep
+              source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+              regex: "true"
+            - action: replace
+              source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+              regex: (.+)
+              target_label: __metrics_path__
+            - action: replace
+              source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+              regex: '([^:]+)(?::\d+)?;(\d+)'
+              replacement: $$1:$$2
+              target_label: __address__
+            - action: replace
+              source_labels: [__meta_kubernetes_namespace]
+              target_label: namespace
+            - action: replace
+              source_labels: [__meta_kubernetes_pod_name]
+              target_label: pod
+            - action: replace
+              source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
+              target_label: app
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 80
+    spike_limit_percentage: 20
+
+  k8s_attributes:
+    auth_type: serviceAccount
+    passthrough: false
+    extract:
+      metadata:
+        - k8s.namespace.name
+        - k8s.deployment.name
+        - k8s.statefulset.name
+        - k8s.daemonset.name
+        - k8s.pod.name
+        - k8s.cronjob.name
+        - k8s.job.name
+    pod_association:
+      - sources:
+          - from: resource_attribute
+            name: k8s.pod.ip
+      - sources:
+          - from: resource_attribute
+            name: k8s.pod.uid
+      - sources:
+          - from: connection
+
+  resource:
+    attributes:
+      - action: insert
+        key: cluster.name
+        value: minikube
+
+  # Same attribute cleanup as the production agent.
+  resource/cleanup:
+    attributes:
+      - { action: delete, key: k8s.replicaset.uid }
+      - { action: delete, key: k8s.pod.uid }
+      - { action: delete, key: telemetry.sdk.name }
+      - { action: delete, key: telemetry.sdk.language }
+      - { action: delete, key: telemetry.sdk.version }
+      - { action: delete, key: telemetry.auto.version }
+      - { action: delete, key: telemetry.distro.name }
+      - { action: delete, key: telemetry.distro.version }
+      - { action: delete, key: process.pid }
+      - { action: delete, key: process.executable.path }
+      - { action: delete, key: process.command_line }
+      - { action: delete, key: process.command_args }
+      - { action: delete, key: process.runtime.name }
+      - { action: delete, key: process.runtime.version }
+      - { action: delete, key: process.runtime.description }
+      - { action: delete, key: host.name }
+      - { action: delete, key: host.arch }
+      - { action: delete, key: os.type }
+      - { action: delete, key: os.description }
+      - { action: delete, key: container.id }
+      - { action: delete, key: k8s.pod.ip }
+      - { action: delete, key: k8s.node.name }
+      - { action: delete, key: k8s.container.name }
+      - { action: delete, key: k8s.replicaset.name }
+      - { action: delete, key: k8s.daemonset.name }
+      - { action: delete, key: service.instance.id }
+      - { action: delete, key: service.version }
+      - { action: delete, key: severity_number }
+      - { action: delete, key: severity_text }
+
+  transform/add_cluster_label:
+    metric_statements:
+      - context: datapoint
+        statements:
+          - set(attributes["cluster"], resource.attributes["cluster.name"])
+
+  filter:
+    metrics:
+      exclude:
+        match_type: regexp
+        metric_names:
+          - target_info
+          - otel.*
+          - otlp_.*
+          - scrape_.*
+          - go_.*
+          - process_.*
+          - rpc_.*
+          - system_.*
+          - exported_.*
+          - queueSize_ratio
+          - processedLogs_total
+          - processedSpans_total
+
+  filter/drop_long_logs:
+    error_mode: ignore
+    logs:
+      log_record:
+        - body != nil and Len(body) > 500
+
+  transform/trim_log_attributes:
+    log_statements:
+      - context: log
+        statements:
+          - truncate_all(attributes, 128)
+
+  # Per-signal batching, as in the production gateway.
+  batch/logs:
+    send_batch_size: 1024
+    send_batch_max_size: 2048
+    timeout: 5s
+  batch/metrics:
+    send_batch_size: 256
+    send_batch_max_size: 512
+    timeout: 5s
+  batch/traces:
+    send_batch_size: 512
+    send_batch_max_size: 1024
+    timeout: 5s
+
+exporters:
+  otlp_http/loki:
+    endpoint: http://loki:3100/otlp
+    compression: gzip
+    sending_queue: { enabled: true, num_consumers: 2, queue_size: 1000 }
+    retry_on_failure: { enabled: true, initial_interval: 5s, max_interval: 30s, max_elapsed_time: 300s }
+
+  otlp_http/mimir:
+    endpoint: http://mimir:8080/otlp
+    compression: zstd
+    sending_queue: { enabled: true, num_consumers: 2, queue_size: 1000 }
+    retry_on_failure: { enabled: true, initial_interval: 5s, max_interval: 30s, max_elapsed_time: 300s }
+
+  otlp_http/tempo:
+    endpoint: http://tempo:4318
+    compression: zstd
+    sending_queue: { enabled: true, num_consumers: 2, queue_size: 1000 }
+    retry_on_failure: { enabled: true, initial_interval: 5s, max_interval: 30s, max_elapsed_time: 300s }
+
+  # Pyroscope ingests OTLP profiles over gRPC on its HTTP port.
+  otlp_grpc/pyroscope:
+    endpoint: pyroscope:4040
+    compression: zstd
+    tls: { insecure: true }
+    sending_queue: { enabled: true, num_consumers: 2, queue_size: 1000 }
+    retry_on_failure: { enabled: true, initial_interval: 5s, max_interval: 30s, max_elapsed_time: 300s }
+
+service:
+  extensions: [health_check]
+  pipelines:
+    logs:
+      # Production takes logs from file_log only. otlp is added here so SDKs
+      # (and Faro, later) can push logs directly.
+      receivers: [file_log, otlp]
+      processors:
+        - memory_limiter
+        - k8s_attributes
+        - resource
+        - resource/cleanup
+        - filter/drop_long_logs
+        - transform/trim_log_attributes
+        - batch/logs
+      exporters: [otlp_http/loki]
+    metrics:
+      receivers: [otlp, hostmetrics, k8s_cluster, prometheus]
+      processors:
+        - memory_limiter
+        - k8s_attributes
+        - resource
+        - resource/cleanup
+        - filter
+        - transform/add_cluster_label
+        - batch/metrics
+      exporters: [otlp_http/mimir]
+    traces:
+      receivers: [otlp]
+      processors:
+        - memory_limiter
+        - k8s_attributes
+        - resource/cleanup
+        - resource
+        - batch/traces
+      exporters: [otlp_http/tempo]
+    # Experimental signal; needs --feature-gates=service.profilesSupport.
+    profiles:
+      receivers: [otlp]
+      processors: [memory_limiter, k8s_attributes, resource]
+      exporters: [otlp_grpc/pyroscope]
+  telemetry:
+    logs:
+      level: info
+    metrics:
+      level: detailed
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 0.0.0.0
+                port: 8888

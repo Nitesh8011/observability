@@ -1,0 +1,79 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mimir-data
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 2Gi                    # TSDB head + sync cache; blocks live in MinIO
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mimir
+  labels: { app.kubernetes.io/name: mimir }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: mimir }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: mimir }
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+    spec:
+      securityContext: { runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001 }
+      initContainers:
+        - name: create-bucket
+          image: mc
+          command: [mc]
+          args: [--config-dir, /tmp/mc, mb, --ignore-existing, local/mimir-blocks, local/mimir-ruler, local/mimir-alertmanager]
+          envFrom:
+            - secretRef: { name: minio-credentials }
+          env:
+            - name: MC_HOST_local
+              value: http://$(MINIO_ROOT_USER):$(MINIO_ROOT_PASSWORD)@minio:9000
+          securityContext: { runAsUser: 0 }
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { cpu: 100m, memory: 64Mi }
+      containers:
+        - name: mimir
+          image: mimir
+          args:
+            - -config.file=/etc/mimir/config.yaml
+            - -config.expand-env=true
+            - -target=all
+          envFrom:
+            - secretRef: { name: minio-credentials }
+          ports:
+            - { name: http, containerPort: 8080 }
+            - { name: grpc, containerPort: 9095 }
+          readinessProbe:
+            httpGet: { path: /ready, port: http }
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 100m, memory: 512Mi }
+            limits: { cpu: "1", memory: 2Gi }
+          volumeMounts:
+            - { name: config, mountPath: /etc/mimir }
+            - { name: data, mountPath: /data }
+      volumes:
+        - name: config
+          configMap: { name: mimir-config }
+        - name: data
+          persistentVolumeClaim: { claimName: mimir-data }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mimir
+spec:
+  selector: { app.kubernetes.io/name: mimir }
+  ports:
+    - { name: http, port: 8080, targetPort: http }
+    - { name: grpc, port: 9095, targetPort: grpc }

@@ -1,0 +1,76 @@
+# Local single-cluster observability stack for minikube.
+#
+#   kubectl apply -k local/k8s
+#
+# Everything runs in one namespace, one pod per component, with a single shared
+# MinIO as the object store. Configs live next to each manifest as plain YAML
+# and are turned into ConfigMaps below. Editing one changes the ConfigMap's
+# hash, so the pod restarts with the new config.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: observability
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: observability-local
+    includeSelectors: false
+
+resources:
+  - namespace.yaml
+  - minio/minio.yaml
+  - loki/loki.yaml
+  - mimir/mimir.yaml
+  - tempo/tempo.yaml
+  - pyroscope/pyroscope.yaml
+  - grafana/grafana.yaml
+  - otel-collector/rbac.yaml
+  - otel-collector/collector.yaml
+
+configMapGenerator:
+  - name: loki-config
+    files: [config.yaml=loki/config.yaml]
+  - name: mimir-config
+    files: [config.yaml=mimir/config.yaml]
+  - name: tempo-config
+    files: [config.yaml=tempo/config.yaml]
+  - name: pyroscope-config
+    files: [config.yaml=pyroscope/config.yaml]
+  - name: grafana-datasources
+    files: [datasources.yaml=grafana/datasources.yaml]
+  - name: otel-collector-config
+    files: [config.yaml=otel-collector/config.yaml]
+
+# Local-only credentials. All backends read these to reach MinIO.
+secretGenerator:
+  - name: minio-credentials
+    literals:
+      - MINIO_ROOT_USER=minio
+      - MINIO_ROOT_PASSWORD=minio-local-password
+
+# One place to bump versions. Loki, Pyroscope and the collector match production.
+images:
+  - name: minio
+    newName: pgsty/minio          # community fork; official minio/minio images are no longer published
+    newTag: RELEASE.2026-08-04T00-00-00Z
+  - name: mc
+    newName: pgsty/mc
+    newTag: RELEASE.2026-11-12T00-00-00Z
+  - name: loki
+    newName: grafana/loki
+    newTag: 3.5.7
+  - name: mimir
+    newName: grafana/mimir
+    newTag: 3.2.6
+  - name: tempo
+    newName: grafana/tempo
+    newTag: 2.10.8                # 2.x keeps the ingester/compactor layout used in production
+  - name: pyroscope
+    newName: grafana/pyroscope
+    newTag: 1.18.0
+  - name: grafana
+    newName: grafana/grafana
+    newTag: 12.4.16
+  - name: otelcol
+    newName: ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-contrib
+    newTag: 0.149.0

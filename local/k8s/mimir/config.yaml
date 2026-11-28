@@ -1,0 +1,79 @@
+# Mimir monolithic mode (-target=all), classic architecture (no Kafka), MinIO backend.
+# Production equivalent: hub/mimir/values-minio.yml (mimir-distributed chart).
+multitenancy_enabled: false           # tenant "anonymous"; no X-Scope-OrgID header needed
+
+server:
+  http_listen_port: 8080
+  grpc_listen_port: 9095
+  log_level: info
+  grpc_server_max_recv_msg_size: 104857600
+  grpc_server_max_send_msg_size: 104857600
+
+# Shared MinIO connection; each store below only sets its own bucket.
+common:
+  storage:
+    backend: s3
+    s3:
+      endpoint: minio:9000
+      region: us-east-1
+      access_key_id: ${MINIO_ROOT_USER}
+      secret_access_key: ${MINIO_ROOT_PASSWORD}
+      insecure: true
+
+blocks_storage:
+  s3:
+    bucket_name: mimir-blocks
+  tsdb:
+    dir: /data/tsdb
+    retention_period: 13h
+    ship_interval: 1m
+  bucket_store:
+    sync_dir: /data/tsdb-sync
+
+ruler_storage:
+  s3:
+    bucket_name: mimir-ruler
+
+alertmanager_storage:
+  s3:
+    bucket_name: mimir-alertmanager
+
+compactor:
+  data_dir: /data/compactor
+  sharding_ring:
+    kvstore: { store: inmemory }
+
+# Single replica: every ring is in-memory with replication factor 1.
+distributor:
+  ring:
+    kvstore: { store: inmemory }
+
+ingester:
+  ring:
+    kvstore: { store: inmemory }
+    replication_factor: 1
+    final_sleep: 0s
+
+store_gateway:
+  sharding_ring:
+    kvstore: { store: inmemory }
+    replication_factor: 1
+
+ruler:
+  rule_path: /data/ruler
+  ring:
+    kvstore: { store: inmemory }
+
+limits:
+  compactor_blocks_retention_period: 7d   # 30d in production
+  max_query_lookback: 7d
+  ingestion_rate: 100000
+  ingestion_burst_size: 200000
+  max_global_series_per_user: 500000
+  max_label_names_per_series: 40
+  out_of_order_time_window: 5m
+  max_global_exemplars_per_user: 100000   # exemplars from Tempo's metrics-generator
+  native_histograms_ingestion_enabled: true
+
+usage_stats:
+  enabled: false
