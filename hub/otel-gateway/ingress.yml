@@ -24,4 +24,4 @@ spec:
               service:
                 name: otel-gateway-collector
                 port:
-                  number: otlp-grpc
+                  name: otlp-grpc

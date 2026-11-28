@@ -468,4 +468,4 @@ store_gateway:
     targetCPUUtilizationPercentage: 70
     targetMemoryUtilizationPercentage: 75
 
-# helm upgrade --install mimir grafana/mimir-distributed -f tools/mimir-metrics.yml -n mimir
+# helm upgrade --install mimir grafana/mimir-distributed -f hub/mimir/values-s3.yml -n mimir

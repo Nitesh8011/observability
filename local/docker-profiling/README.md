@@ -23,7 +23,7 @@ docker compose logs collector
 
 ## Validate the real manifests
 
-Extract `spec.config` from `spoke/agent.yml` / `hub/gateway.yml` into a file, then:
+Extract `spec.config` from `spoke/otel-agent/collector.yml` / `hub/otel-gateway/collector.yml` into a file, then:
 
 ```bash
 docker run --rm -e OTEL_AUTH_TOKEN=x -e K8S_NODE_NAME=n -v "$PWD":/c \

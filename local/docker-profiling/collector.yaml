@@ -1,4 +1,4 @@
-# Same shape as the profiles path in hub/gateway.yml, without mTLS / auth.
+# Same shape as the profiles path in hub/otel-gateway/collector.yml, without mTLS / auth.
 receivers:
   otlp:
     protocols:

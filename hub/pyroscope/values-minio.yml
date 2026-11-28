@@ -7,7 +7,7 @@
 #   helm upgrade --install pyroscope grafana/pyroscope \
 #     --namespace pyroscope-ms \
 #     --create-namespace \
-#     -f tools/pyroscope-fs.yml
+#     -f hub/pyroscope/values-minio.yml
 # =============================================================================
 
 image:

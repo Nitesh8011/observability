@@ -325,4 +325,4 @@ write:
       memory: 24Gi
   terminationGracePeriodSeconds: 600
 
-# helm upgrade --install loki grafana-community/loki -n loki -f tools/loki-logs.yml
+# helm upgrade --install loki grafana-community/loki -n loki -f hub/loki/values-s3.yml

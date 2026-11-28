@@ -216,6 +216,6 @@ ingress:
 #   prometheus-community/prometheus-yet-another-cloudwatch-exporter \
 #   --version 0.45.0 \
 #   --namespace opentelemetry \
-#   --values db-exporter/yace-values.yml \
+#   --values exporters/aws-cloudwatch/yace-values.yml \
 #   --wait \
 #   --timeout 120s
