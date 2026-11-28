@@ -1,0 +1,62 @@
+# RUM smoke test without a browser: POST one Faro payload (log, exception,
+# Web Vitals, events) to the collector's Faro receiver.
+#   make test-rum
+# Expect "HTTP 202" in the job log, then data for service_name="faro-demo"
+# (session_id=smoke-test-session) in Loki and on the Frontend (Faro) dashboard.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: faro-smoke
+  namespace: observability
+spec:
+  backoffLimit: 2
+  ttlSecondsAfterFinished: 600
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: post
+          image: curlimages/curl:8.17.0
+          command: [sh, -c]
+          args:
+            - |
+              set -e
+              TS=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
+              cat > /tmp/payload.json <<EOF
+              {
+                "meta": {
+                  "sdk": {"name": "faro-smoke-test", "version": "1.0.0"},
+                  "app": {"name": "faro-demo", "version": "1.0.0", "environment": "local"},
+                  "session": {"id": "smoke-test-session"},
+                  "page": {"url": "http://localhost:8080/smoke"},
+                  "browser": {"name": "curl", "version": "8.17.0", "os": "linux", "mobile": false}
+                },
+                "logs": [
+                  {"message": "smoke test: info log", "level": "info", "timestamp": "$TS", "context": {"source": "faro-smoke"}}
+                ],
+                "exceptions": [
+                  {"type": "Error", "value": "smoke test: simulated exception", "timestamp": "$TS",
+                   "stacktrace": {"frames": [
+                     {"function": "checkout", "filename": "http://localhost:8080/app.js", "lineno": 42, "colno": 7},
+                     {"function": "onClick", "filename": "http://localhost:8080/app.js", "lineno": 10, "colno": 3}
+                   ]}}
+                ],
+                "measurements": [
+                  {"type": "web-vitals", "values": {"lcp": 1830.5, "delta": 1830.5}, "timestamp": "$TS", "context": {"rating": "good"}},
+                  {"type": "web-vitals", "values": {"inp": 160, "delta": 160}, "timestamp": "$TS", "context": {"rating": "good"}},
+                  {"type": "web-vitals", "values": {"cls": 0.04, "delta": 0.04}, "timestamp": "$TS", "context": {"rating": "good"}},
+                  {"type": "web-vitals", "values": {"fcp": 950, "delta": 950}, "timestamp": "$TS", "context": {"rating": "good"}},
+                  {"type": "web-vitals", "values": {"ttfb": 120, "delta": 120}, "timestamp": "$TS", "context": {"rating": "good"}}
+                ],
+                "events": [
+                  {"name": "session_start", "domain": "browser", "timestamp": "$TS"},
+                  {"name": "faro.performance.navigation", "domain": "browser", "timestamp": "$TS", "attributes": {"type": "navigate"}},
+                  {"name": "add_to_cart", "domain": "browser", "timestamp": "$TS", "attributes": {"item": "t-shirt"}}
+                ]
+              }
+              EOF
+              code=$(curl -sS -o /tmp/resp -w '%{http_code}' -X POST \
+                -H 'Content-Type: application/json' --data @/tmp/payload.json \
+                http://otel-collector:12347/collect)
+              echo "HTTP $code"; cat /tmp/resp; echo
+              [ "$code" = "202" ]

@@ -19,6 +19,16 @@ receivers:
       http:
         endpoint: 0.0.0.0:4318
 
+  # Frontend RUM: the Faro Web SDK in the browser posts here. The browser
+  # reaches it through `make ui` (localhost:12347), so CORS allows localhost.
+  # Faro logs/exceptions/events/measurements -> logs, browser spans -> traces.
+  faro:
+    endpoint: 0.0.0.0:12347
+    cors:
+      allowed_origins: ["http://localhost:*", "http://127.0.0.1:*"]
+      allowed_headers: ["*"]
+      max_age: 7200
+
   # Pod logs. Production tails only load-testing* namespaces; locally we tail
   # every pod except this collector (its own logs would loop back).
   file_log:
@@ -285,6 +295,18 @@ service:
         - resource/cleanup
         - resource
         - batch/traces
+      exporters: [otlp_http/tempo]
+    # Faro gets its own pipelines: browser exceptions carry stack traces well
+    # over the 500-char limit of filter/drop_long_logs, and resource/cleanup
+    # would strip service.version (the app release). k8s_attributes is skipped
+    # because the sender is a browser, not a pod.
+    logs/faro:
+      receivers: [faro]
+      processors: [memory_limiter, resource, batch/logs]
+      exporters: [otlp_http/loki]
+    traces/faro:
+      receivers: [faro]
+      processors: [memory_limiter, resource, batch/traces]
       exporters: [otlp_http/tempo]
     # Experimental signal; needs --feature-gates=service.profilesSupport.
     profiles:

@@ -26,6 +26,7 @@ resources:
   - grafana/grafana.yaml
   - otel-collector/rbac.yaml
   - otel-collector/collector.yaml
+  - frontend-demo/frontend-demo.yaml
 
 configMapGenerator:
   - name: loki-config
@@ -38,8 +39,16 @@ configMapGenerator:
     files: [config.yaml=pyroscope/config.yaml]
   - name: grafana-datasources
     files: [datasources.yaml=grafana/datasources.yaml]
+  - name: grafana-dashboards
+    files:
+      - provider.yaml=grafana/dashboards/provider.yaml
+      - faro-frontend.json=grafana/dashboards/faro-frontend.json
   - name: otel-collector-config
     files: [config.yaml=otel-collector/config.yaml]
+  - name: frontend-demo-nginx
+    files: [nginx.conf=frontend-demo/nginx.conf]
+  - name: frontend-demo-site
+    files: [index.html=frontend-demo/index.html]
 
 # Local-only credentials. All backends read these to reach MinIO.
 secretGenerator:
@@ -74,3 +83,6 @@ images:
   - name: otelcol
     newName: ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-contrib
     newTag: 0.149.0
+  - name: nginx-otel
+    newName: nginx
+    newTag: 1.30.6-alpine-otel          # official nginx image with ngx_otel_module

@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Faro RUM Demo</title>
+  <style>
+    :root {
+      --bg: #f6f7f9; --card: #fff; --text: #1d2330; --muted: #5b6475; --border: #dfe3ea;
+      --accent: #3b5bdb; --danger: #c92a2a; --ok: #2b8a3e; --warn: #e67700;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #111318; --card: #1a1d24; --text: #e6e8ee; --muted: #9aa3b5; --border: #2c313c;
+              --accent: #748ffc; --danger: #ff6b6b; --ok: #69db7c; --warn: #ffa94d; }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 24px 16px; background: var(--bg); color: var(--text);
+           font: 15px/1.5 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+    main { max-width: 960px; margin: 0 auto; }
+    h1 { font-size: 22px; margin: 0 0 4px; }
+    p.sub { color: var(--muted); margin: 0 0 20px; }
+    .meta { display: flex; flex-wrap: wrap; gap: 8px 20px; font-size: 13px; color: var(--muted); margin-bottom: 20px; }
+    .meta code { color: var(--text); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 16px; }
+    section { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+    section h2 { font-size: 14px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 12px; }
+    button { display: block; width: 100%; text-align: left; margin: 0 0 8px; padding: 9px 12px; cursor: pointer;
+             font: inherit; color: var(--text); background: transparent; border: 1px solid var(--border); border-radius: 7px; }
+    button:hover { border-color: var(--accent); }
+    button small { display: block; color: var(--muted); font-size: 12px; }
+    #status { font-weight: 600; }
+    #status.ok { color: var(--ok); } #status.bad { color: var(--danger); }
+    #log { margin-top: 16px; font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; max-height: 260px; overflow: auto;
+           white-space: pre-wrap; word-break: break-all; }
+    #log .err { color: var(--danger); } #log .warn { color: var(--warn); }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Faro RUM demo</h1>
+  <p class="sub">Each button sends a kind of frontend telemetry to the local collector. Open Grafana → dashboard <b>Frontend (Faro)</b> or Explore to see it.</p>
+
+  <div class="meta">
+    <span>SDK: <span id="status">loading…</span></span>
+    <span>collector: <code id="collector"></code></span>
+    <span>session: <code id="session">–</code></span>
+    <span>view: <code id="view">home</code></span>
+  </div>
+
+  <div class="grid">
+    <section>
+      <h2>Errors</h2>
+      <button data-action="uncaught">Throw uncaught error<small>window.onerror → kind=exception</small></button>
+      <button data-action="rejection">Unhandled promise rejection<small>unhandledrejection → kind=exception</small></button>
+      <button data-action="handled">Push handled error<small>faro.api.pushError with context</small></button>
+      <button data-action="console-error">console.error<small>captured by console instrumentation</small></button>
+    </section>
+
+    <section>
+      <h2>Traced requests</h2>
+      <button data-action="fetch-ok">GET /api/hello → 200<small>browser span + nginx span, one trace</small></button>
+      <button data-action="fetch-500">GET /api/error → 500<small>error status on both spans</small></button>
+      <button data-action="fetch-404">GET /api/missing → 404</button>
+      <button data-action="fetch-network">Fetch unreachable host<small>network error span</small></button>
+    </section>
+
+    <section>
+      <h2>Logs, events, measurements</h2>
+      <button data-action="log">Push info log<small>kind=log</small></button>
+      <button data-action="event">Push "add_to_cart" event<small>kind=event, event_data_*</small></button>
+      <button data-action="measurement">Push custom measurement<small>kind=measurement type=cart</small></button>
+      <button data-action="long-task">Block main thread 400ms<small>worsens INP on the next interaction</small></button>
+    </section>
+
+    <section>
+      <h2>Session &amp; navigation</h2>
+      <button data-action="user">Set user "demo-user"<small>user_* on every following signal</small></button>
+      <button data-action="view">Switch view (SPA)<small>faro.api.setView → view_changed</small></button>
+      <button data-action="reset">Start new session<small>faro.api.resetSession</small></button>
+      <button data-action="reload">Reload page<small>new page load + navigation timing</small></button>
+    </section>
+  </div>
+
+  <div id="log"></div>
+</main>
+
+<!-- Faro Web SDK + tracing, pinned. Tracing depends on the SDK global, so order matters. -->
+<script src="https://cdn.jsdelivr.net/npm/@grafana/faro-web-sdk@2.14.0/dist/bundle/faro-web-sdk.iife.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@grafana/faro-web-tracing@2.14.0/dist/bundle/faro-web-tracing.iife.js"></script>
+<script>
+  const logEl = document.getElementById('log');
+  function note(msg, cls) {
+    const line = document.createElement('div');
+    if (cls) line.className = cls;
+    line.textContent = new Date().toLocaleTimeString() + '  ' + msg;
+    logEl.prepend(line);
+  }
+
+  // Collector URL: override with ?collector=http://host:port/collect
+  const collectorUrl = new URLSearchParams(location.search).get('collector') || 'http://localhost:12347/collect';
+  document.getElementById('collector').textContent = collectorUrl;
+
+  let faro;
+  const statusEl = document.getElementById('status');
+  try {
+    const { initializeFaro, getWebInstrumentations } = window.GrafanaFaroWebSdk;
+    const { TracingInstrumentation } = window.GrafanaFaroWebTracing;
+    faro = initializeFaro({
+      url: collectorUrl,
+      app: { name: 'faro-demo', version: '1.0.0', environment: 'local' },
+      sessionTracking: { enabled: true },
+      instrumentations: [
+        ...getWebInstrumentations({ captureConsole: true }),
+        new TracingInstrumentation(),
+      ],
+    });
+    statusEl.textContent = 'running';
+    statusEl.className = 'ok';
+  } catch (e) {
+    statusEl.textContent = 'failed to load (offline? CDN blocked?)';
+    statusEl.className = 'bad';
+    console.error(e);
+  }
+
+  function showSession() {
+    const s = faro && faro.api.getSession && faro.api.getSession();
+    document.getElementById('session').textContent = (s && s.id) || '–';
+  }
+  showSession();
+
+  async function call(path) {
+    try {
+      const res = await fetch(path);
+      const body = await res.json().catch(() => ({}));
+      note(`GET ${path} → ${res.status}  trace_id=${body.trace_id || '?'}`, res.ok ? '' : 'err');
+    } catch (e) {
+      note(`GET ${path} failed: ${e.message}`, 'err');
+    }
+  }
+
+  const views = ['home', 'products', 'cart', 'checkout'];
+  const actions = {
+    'uncaught': () => { note('threw uncaught Error', 'err'); throw new Error('Demo: uncaught error from button'); },
+    'rejection': () => { note('rejected a promise', 'err'); Promise.reject(new Error('Demo: unhandled promise rejection')); },
+    'handled': () => {
+      faro.api.pushError(new Error('Demo: payment failed (handled)'), { context: { feature: 'checkout', amount: '59.97' } });
+      note('pushError: payment failed', 'err');
+    },
+    'console-error': () => { console.error('Demo: console.error called'); note('console.error', 'err'); },
+    'fetch-ok': () => call('/api/hello'),
+    'fetch-500': () => call('/api/error'),
+    'fetch-404': () => call('/api/missing'),
+    'fetch-network': () => call('http://localhost:1/unreachable'),
+    'log': () => {
+      faro.api.pushLog(['Demo: user opened the pricing page'], { context: { plan: 'pro' } });
+      note('pushLog: info');
+    },
+    'event': () => {
+      faro.api.pushEvent('add_to_cart', { item: 't-shirt', price: '19.99', qty: '1' });
+      note('pushEvent: add_to_cart');
+    },
+    'measurement': () => {
+      const items = 1 + Math.floor(Math.random() * 5);
+      faro.api.pushMeasurement({ type: 'cart', values: { items, total: +(items * 19.99).toFixed(2) } });
+      note(`pushMeasurement: cart items=${items}`);
+    },
+    'long-task': () => {
+      const end = performance.now() + 400;
+      while (performance.now() < end) { /* busy */ }
+      note('blocked main thread for 400ms', 'warn');
+    },
+    'user': () => {
+      faro.api.setUser({ id: 'user-42', username: 'demo-user', attributes: { plan: 'pro' } });
+      note('setUser: demo-user');
+    },
+    'view': () => {
+      const current = document.getElementById('view').textContent;
+      const next = views[(views.indexOf(current) + 1) % views.length];
+      faro.api.setView({ name: next });
+      document.getElementById('view').textContent = next;
+      note(`setView: ${next}`);
+    },
+    'reset': () => { faro.api.resetSession(); showSession(); note('new session started'); },
+    'reload': () => location.reload(),
+  };
+
+  document.querySelectorAll('button[data-action]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!faro && btn.dataset.action !== 'reload') { note('Faro is not running', 'err'); return; }
+      actions[btn.dataset.action]();
+    });
+  });
+
+  note('page loaded. Web Vitals (LCP, CLS, INP) are sent after you interact or switch tabs.');
+</script>
+</body>
+</html>

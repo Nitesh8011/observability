@@ -31,6 +31,13 @@ datasources:
           datasourceUid: tempo
           url: "$${__value.raw}"
           urlDisplayLabel: View trace
+        # trace id inside the log line: Faro logfmt (traceID=) and nginx access logs (trace_id=)
+        - name: TraceIDInLine
+          matcherType: regex
+          matcherRegex: '(?:traceID|trace_id)=(\w+)'
+          datasourceUid: tempo
+          url: "$${__value.raw}"
+          urlDisplayLabel: View trace
 
   - name: Tempo
     uid: tempo

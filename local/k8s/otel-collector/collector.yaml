@@ -31,6 +31,7 @@ spec:
           ports:
             - { name: otlp-grpc, containerPort: 4317 }
             - { name: otlp-http, containerPort: 4318 }
+            - { name: faro, containerPort: 12347 }
             - { name: metrics, containerPort: 8888 }
             - { name: health, containerPort: 13133 }
           readinessProbe:
@@ -63,3 +64,4 @@ spec:
   ports:
     - { name: otlp-grpc, port: 4317, targetPort: otlp-grpc }
     - { name: otlp-http, port: 4318, targetPort: otlp-http }
+    - { name: faro, port: 12347, targetPort: faro }
