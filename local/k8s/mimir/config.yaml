@@ -75,5 +75,10 @@ limits:
   max_global_exemplars_per_user: 100000   # exemplars from Tempo's metrics-generator
   native_histograms_ingestion_enabled: true
 
+# Defaults to ./metrics-activity.log (the container's cwd "/"), which uid 10001
+# can't write. Keep it on the PVC.
+activity_tracker:
+  filepath: /data/metrics-activity.log
+
 usage_stats:
   enabled: false
